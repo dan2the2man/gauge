@@ -44,7 +44,10 @@ enum Parse {
     /// Finite double within `range`, else nil. Accepts NSNumber or numeric strings.
     static func number(_ any: Any?, in range: ClosedRange<Double>) -> Double? {
         let v: Double?
-        if let n = any as? NSNumber, !(any is Bool) { v = n.doubleValue }
+        // JSON true/false must not count as 1/0. Don't use `any is Bool`: JSONSerialization
+        // returns NSNumbers for integer 0 and 1, and those also bridge to Bool, which made a
+        // window at 0% or 1% used look "unrecognized" (Unavailable).
+        if let n = any as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { v = n.doubleValue }
         else if let s = any as? String { v = Double(s) }
         else { v = nil }
         guard let d = v, d.isFinite, range.contains(d) else { return nil }

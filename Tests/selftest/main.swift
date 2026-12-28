@@ -20,6 +20,23 @@ check(Parse.live(["rateLimits": ["primary": ["usedPercent": 40, "windowDurationM
 check(Parse.live(["rateLimits": ["primary": ["usedPercent": 40, "windowDurationMins": 10080]]], at: now)?
       .weekly?.remainingPercent == 60, "valid response parses")
 
+// JSON integers 0 and 1 arrive as NSNumbers that bridge to Bool; they are still numbers.
+func jsonRoundTrip(_ obj: [String: Any]) -> [String: Any] {
+    let d = try! JSONSerialization.data(withJSONObject: obj)
+    return try! JSONSerialization.jsonObject(with: d) as! [String: Any]
+}
+for used in [0, 1] {
+    let resp = jsonRoundTrip(["rateLimits": ["primary": ["usedPercent": used, "windowDurationMins": 10080, "resetsAt": 1799021461]],
+                              "rateLimitResetCredits": ["availableCount": 0]])
+    let snap = Parse.live(resp, at: now)
+    check(snap?.weekly?.usedPercent == used, "JSON usedPercent \(used) parses (not mistaken for a Bool)")
+    check(snap?.weekly?.remainingPercent == 100 - used, "JSON usedPercent \(used) → \(100 - used)% left")
+    check(snap?.resetsAvailable == 0, "JSON availableCount 0 parses as 0 (usedPercent \(used))")
+}
+check(Parse.number(jsonRoundTrip(["b": true])["b"], in: 0...1000) == nil, "JSON true is not a number")
+check(Parse.number(jsonRoundTrip(["b": false])["b"], in: 0...1000) == nil, "JSON false is not a number")
+check(Parse.window(jsonRoundTrip(["usedPercent": true])) == nil, "JSON boolean usedPercent rejected")
+
 // Auth errors are recognized from the RPC message alone.
 check(Parse.isAuthError("Not signed in"), "'Not signed in' is an auth error")
 check(Parse.isAuthError("401 Unauthorized"), "'401 Unauthorized' is an auth error")
