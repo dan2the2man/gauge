@@ -5,10 +5,10 @@ struct UsageWindow: Equatable {
     var remainingPercent: Int { max(0, min(100, 100 - usedPercent)) }
     var minutes: Int?
     var resetsAt: Date?
-    var isWeekly: Bool { (minutes ?? 0) >= 24 * 60 }
+    var isWeekly: Bool { (minutes ?? 0) >= 7 * 24 * 60 }
     var title: String {
         guard let m = minutes else { return "Usage" }
-        if m >= 7 * 24 * 60 { return "Weekly" }
+        if isWeekly { return "Weekly" }
         if m % 60 == 0 { return "\(m / 60)-hour" }
         return "\(m)-minute"
     }

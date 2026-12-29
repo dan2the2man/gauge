@@ -84,6 +84,7 @@ final class Store: ObservableObject {
     @Published private(set) var setupIssue: Setup.Issue?
     @Published private(set) var lastAttempt: Date?
     @Published private(set) var burnPerDay: Double?
+    @Published private(set) var weeklyStatus: WeeklyStatus?
     @Published private(set) var now = Date()
     @Published private(set) var isReading = false
     /// Bumped each time the dropdown opens; bars replay their fill.
@@ -97,14 +98,15 @@ final class Store: ObservableObject {
     static let staleAfter: TimeInterval = 15 * 60
     let supportDir: URL
     private let history: CreditHistory
+    private let weeklyHistory: WeeklyHistory
     private var lastLiveRead: Date?
     private var timer: Timer?
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        supportDir = base.appendingPathComponent("Gauge", isDirectory: true)
+    init(supportDir: URL = Log.url.deletingLastPathComponent()) {
+        self.supportDir = supportDir
         try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
         history = CreditHistory(dir: supportDir)
+        weeklyHistory = WeeklyHistory(dir: supportDir)
     }
 
     var isStale: Bool {
@@ -149,6 +151,8 @@ final class Store: ObservableObject {
         isReading = true
         lastAttempt = Date()
         let seedHistory = history.isEmpty
+        let weeklyHistory = self.weeklyHistory
+        let logURL = supportDir.appendingPathComponent("gauge.log")
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let started = Date()
             #if DEBUG
@@ -178,6 +182,10 @@ final class Store: ObservableObject {
                     ?? .failure(.rpc("unrecognized rateLimits response"))
             case .failure(let e): parsed = .failure(e)
             }
+            // Publish only the parsed live result, before any session-log fallback or credit seeding.
+            let status = weeklyHistory.record(try? parsed.get()) {
+                Log.write("status.json write failed", to: logURL)
+            }
             var fallback: Snapshot? = nil
             var seed: [(Date, Double)] = []
             if case .failure = parsed, simulate != "unavailable" { fallback = SessionLogs.latestSnapshot() }
@@ -190,6 +198,7 @@ final class Store: ObservableObject {
                 switch parsed {
                 case .success(let snap):
                     self.snapshot = snap
+                    self.weeklyStatus = status
                     self.lastLiveRead = snap.asOf
                     self.lastError = nil
                     self.setupIssue = nil
@@ -197,11 +206,11 @@ final class Store: ObservableObject {
                     Log.write(String(format: "read ok in %.2fs", Date().timeIntervalSince(started))
                               + " · " + snap.windows.map { "\($0.title) \($0.remainingPercent)% left resets \(Int($0.resetsAt?.timeIntervalSince1970 ?? 0))" }.joined(separator: ", ")
                               + " · banked \(snap.resetsAvailable.map(String.init) ?? "?") exp " + snap.resets.map { "\(Int($0.expiresAt?.timeIntervalSince1970 ?? 0))" }.joined(separator: "/")
-                              + " · credits \(snap.creditsBalance.map { Fmt.number($0) } ?? "?")")
+                              + " · credits \(snap.creditsBalance.map { Fmt.number($0) } ?? "?")", to: logURL)
                 case .failure(let e):
                     self.lastError = e.description
                     self.setupIssue = Setup.diagnose(e)
-                    Log.write("read failed: \(e.description)")
+                    Log.write("read failed: \(e.description)", to: logURL)
                     // Keep a live snapshot until it is older than a newer log sample; otherwise use logs.
                     if simulate == "unavailable" { self.snapshot = nil }
                     if let fb = fallback, (self.snapshot == nil || fb.asOf > self.snapshot!.asOf || self.snapshot!.source == .live && simulate == "logs") {
@@ -222,7 +231,7 @@ enum Log {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Gauge/gauge.log")
     }()
-    static func write(_ s: String) {
+    static func write(_ s: String, to url: URL = Log.url) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(s)\n"
         if let h = try? FileHandle(forWritingTo: url) {
             h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()

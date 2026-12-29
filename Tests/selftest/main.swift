@@ -43,7 +43,8 @@ check(Parse.isAuthError("401 Unauthorized"), "'401 Unauthorized' is an auth erro
 check(!Parse.isAuthError("timed out"), "'timed out' is not an auth error")
 
 // Credit history: 24 h of 5-minute polls accumulates samples and yields a burn estimate.
-let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gauge-selftest-\(UUID().uuidString)")
+let root = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
+let dir = root.appendingPathComponent("gauge-selftest-\(UUID().uuidString)")
 try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: dir) }
 let h = CreditHistory(dir: dir)
@@ -54,6 +55,9 @@ for i in 0...(24 * 12) {                       // every 5 minutes, burning 0.5 c
 print("     24h of 5-min polls → \(h.samples.count) samples, burn \(h.burnPerDay(now: now).map { String(format: "%.1f", $0) } ?? "nil")/day")
 check(h.samples.count >= 140, "history accumulates (~1 sample per 10 min)")
 if let b = h.burnPerDay(now: now) { check(abs(b - 144) < 2, "burn estimate ≈ 144/day") } else { check(false, "burn estimate exists") }
+
+do { try testWeeklyStatus(in: dir) }
+catch { check(false, "weekly status test threw: \(error)") }
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

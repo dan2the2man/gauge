@@ -240,7 +240,33 @@ struct PopoverView: View {
                 Label("Resets \(Fmt.moment(r, now: now)) · in \(Fmt.countdown(to: r, now: now) ?? "–")", systemImage: "clock")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .help("Resets \(Fmt.exact(r))")
+                if w.isWeekly, r > now, !store.isStale, let status = store.weeklyStatus {
+                    weeklyPace(status)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func weeklyPace(_ status: WeeklyStatus) -> some View {
+        if let rate = status.pace, let left = status.projectedPercentLeftAtReset {
+            let period = status.burnRatePerHour1h != nil ? "Last hour" : "Last 24 hours"
+            let digits = rate < 1 ? 2 : 1
+            let pace = rate.formatted(.number.precision(.fractionLength(0...digits)))
+            let underOne = left > 0 && left < 1
+            let estimate = underOne ? "<1%" : "~\(Fmt.number(left))%"
+            let spoken = underOne ? "Less than one" : "About \(Fmt.number(left))"
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(period): \(pace) pts/hr").foregroundStyle(.primary.opacity(0.8))
+                Spacer(minLength: 0)
+                Text("\(estimate) left at reset").fontWeight(.medium)
+            }
+            .font(.caption.monospacedDigit())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Weekly pace, \(period)")
+            .accessibilityValue("\(pace) percentage points per hour. \(spoken) percent left at reset.")
+        } else {
+            Text("Measuring pace…").font(.caption).foregroundStyle(.secondary)
         }
     }
 
