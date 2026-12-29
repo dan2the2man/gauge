@@ -119,10 +119,21 @@ func testWeeklyStatus(in dir: URL) throws {
         + line(-3590, 101) + "2027-01-15T07:00:00Z read failed: Weekly 0% left resets 1800036000\n"
     try Data(fixture.utf8).write(to: log)
     let restarted = series(live(0, 95))
+    let fractional = series(live(0, 95, until: reset + 0.75))
+    check(fractional.burnRatePerHour1h == 2 && fractional.burnRatePerHour24h == 4.0 / 24,
+          "fractional reset matches the integer second stored in the log")
+    check(fractional.resetsAtEpoch == reset + 0.75 && abs((fractional.projectedPercentLeftAtReset ?? 0) - (75 - 1.5 / 3600)) < 1e-9,
+          "snapshot and projection retain the precise reset time")
     check(restarted == current, "restart restores both rates from legacy log and skips malformed or failed reads")
     check(try Data(contentsOf: log) == Data(fixture.utf8), "history seed does not edit gauge.log")
     try Data((line(-3600, 90) + line(-1800, 99)).utf8).write(to: log)
     check(series(live(0, 89)).pace == nil, "restart respects a mid-window quota restoration")
     try Data((String(repeating: "x", count: 1 << 20) + "\n" + line(-3600, 97)).utf8).write(to: log)
     check(series(live(0, 95)).pace == 2, "bounded tail skips a truncated first record")
+    let anchor = line(-3600, 97)
+    let tail = anchor + String(repeating: "x", count: (1 << 20) - anchor.utf8.count)
+    try Data(("prefix\n" + tail).utf8).write(to: log)
+    check(series(live(0, 95)).pace == 2, "complete first record at the exact tail boundary is retained")
+    try Data(("partial" + tail).utf8).write(to: log)
+    check(series(live(0, 95)).pace == nil, "timestamp inside a clipped line is not a record")
 }

@@ -55,7 +55,7 @@ final class WeeklyHistory {
     private struct Sample {
         let time: TimeInterval
         let left: Int
-        let reset: TimeInterval
+        let resetSecond: TimeInterval
     }
 
     private static let tolerance: TimeInterval = 10 * 60 // two normal poll intervals
@@ -89,7 +89,8 @@ final class WeeklyHistory {
         status.resetsAtEpoch = reset
         guard reset > time else { return status }
 
-        let current = Sample(time: time, left: weekly.remainingPercent, reset: reset)
+        // gauge.log stores whole Unix seconds. Only the series key loses subsecond precision.
+        let current = Sample(time: time, left: weekly.remainingPercent, resetSecond: reset.rounded(.towardZero))
         append(current)
         let cutoff = time - 24 * 3600 - Self.tolerance
         samples.removeAll { $0.time < cutoff }
@@ -104,7 +105,8 @@ final class WeeklyHistory {
 
     private func append(_ sample: Sample) {
         // A new reset, quota restoration or clock reversal starts a new series, even on restart.
-        if let last = samples.last, last.reset != sample.reset || last.left < sample.left || last.time > sample.time {
+        if let last = samples.last,
+           last.resetSecond != sample.resetSecond || last.left < sample.left || last.time > sample.time {
             samples.removeAll(keepingCapacity: true)
         }
         if samples.last?.time == sample.time { samples.removeLast() }
@@ -124,18 +126,21 @@ final class WeeklyHistory {
         defer { try? file.close() }
         let limit: UInt64 = 1 << 20
         guard let end = try? file.seekToEnd() else { return }
-        let offset = end > limit ? end - limit : 0
+        // Include one byte of context. At a line boundary this is a newline, so the
+        // first item we discard is empty rather than the first complete observation.
+        let clipped = end > limit
+        let offset = clipped ? end - limit - 1 : 0
         guard (try? file.seek(toOffset: offset)) != nil,
-              let data = try? file.read(upToCount: Int(limit)) else { return }
+              let data = try? file.read(upToCount: Int(end - offset)) else { return }
         let iso = ISO8601DateFormatter()
         let pattern = #/^(\S+) read ok in [0-9.,]+s · Weekly (\d{1,3})% left resets (\d+)(?:, | · |$)/#
         let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-        for line in lines.dropFirst(offset == 0 ? 0 : 1) {
+        for line in lines.dropFirst(clipped ? 1 : 0) {
             guard let match = line.prefixMatch(of: pattern),
                   let time = iso.date(from: String(match.1))?.timeIntervalSince1970,
                   let left = Int(match.2), (0...100).contains(left),
                   let reset = Double(match.3), reset.isFinite, reset > time else { continue }
-            append(Sample(time: time, left: left, reset: reset))
+            append(Sample(time: time, left: left, resetSecond: reset))
         }
     }
 }
