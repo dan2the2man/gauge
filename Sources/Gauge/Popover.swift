@@ -240,7 +240,7 @@ struct PopoverView: View {
                 Label("Resets \(Fmt.moment(r, now: now)) · in \(Fmt.countdown(to: r, now: now) ?? "–")", systemImage: "clock")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .help("Resets \(Fmt.exact(r))")
-                if w.isWeekly, r > now, !store.isStale, let status = store.weeklyStatus {
+                if w.isSevenDayQuota, r > now, !store.isStale, let status = store.weeklyStatus {
                     weeklyPace(status)
                 }
             }

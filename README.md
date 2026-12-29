@@ -37,14 +37,16 @@ All nine keys are always present. Values are JSON numbers or `null` when unavail
 | Field | Meaning |
 | --- | --- |
 | `timestamp` | Successful observation time in Unix seconds, including fractions |
-| `weeklyPercentLeft`, `weeklyPercentUsed` | Whole percentages of weekly quota, 0 to 100. A shorter window never substitutes for weekly data |
+| `weeklyPercentLeft`, `weeklyPercentUsed` | Whole percentages, 0 to 100. Only a seven-day window supplies weekly data |
 | `resetsAtEpoch` | Reported weekly reset time in Unix seconds |
 | `banked` | Number of available banked resets |
 | `credits` | Credit balance, including fractions. Unlimited or unknown balances are `null` |
 | `burnRatePerHour1h`, `burnRatePerHour24h` | Weekly percentage points consumed per hour over the past hour and past day, respectively |
 | `projectedPercentLeftAtReset` | Estimated percentage left just before the weekly reset, from 0 to 100 |
 
-Gauge keeps weekly readings in memory. On the first live poll after launch it also reads successful weekly entries from the last 1 MiB of `gauge.log`. A different reset second, an increase in quota left or a backward clock starts a fresh series. Gauge compares whole reset seconds to match the log and keeps the full reset time for the projection. Missing or expired resets cannot produce a rate.
+Gauge keeps weekly readings in memory. On the first live poll after launch it also reads successful weekly entries from the last 1 MiB of `gauge.log`. Codex sometimes shifts the reported reset by a few seconds. Gauge accepts shifts up to 60 seconds either side of the series’ first reset estimate, even after older samples drop out. The file and projection always use the latest reported reset.
+
+Gauge starts a new series when the reset moves outside that range, the previous reset time arrives, quota is restored or the clock moves backward. A missing or expired reset cannot produce a rate.
 
 For each interval Gauge takes the sample nearest the target time, within 10 minutes on either side to allow for polling drift. It divides the decrease in percentage left by the actual elapsed hours. Without a close enough sample that rate is `null`. Weekly readings are rounded to whole points, so a measured zero means no *visible* change.
 

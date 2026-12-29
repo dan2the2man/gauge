@@ -55,10 +55,12 @@ final class WeeklyHistory {
     private struct Sample {
         let time: TimeInterval
         let left: Int
-        let resetSecond: TimeInterval
+        let reset: TimeInterval
     }
 
-    private static let tolerance: TimeInterval = 10 * 60 // two normal poll intervals
+    private static let sampleTolerance: TimeInterval = 10 * 60 // two normal poll intervals
+    private static let resetTolerance: TimeInterval = 60
+    private var seriesReset: TimeInterval?
     private var samples: [Sample] = []
     private let dir: URL
     private var seeded = false
@@ -80,8 +82,7 @@ final class WeeklyHistory {
     }
 
     private func measure(_ snap: Snapshot, at time: TimeInterval) -> WeeklyStatus {
-        // Snapshot.weekly falls back to the first window for display, even if it is a short one.
-        let weekly = snap.windows.first(where: \.isWeekly)
+        let weekly = snap.windows.first(where: \.isSevenDayQuota)
         let balance = snap.creditsBalance.flatMap { $0.isFinite && !snap.creditsUnlimited ? $0 : nil }
         var status = WeeklyStatus(timestamp: time, weeklyPercentLeft: weekly?.remainingPercent,
                                   weeklyPercentUsed: weekly?.usedPercent, banked: snap.resetsAvailable, credits: balance)
@@ -89,10 +90,9 @@ final class WeeklyHistory {
         status.resetsAtEpoch = reset
         guard reset > time else { return status }
 
-        // gauge.log stores whole Unix seconds. Only the series key loses subsecond precision.
-        let current = Sample(time: time, left: weekly.remainingPercent, resetSecond: reset.rounded(.towardZero))
+        let current = Sample(time: time, left: weekly.remainingPercent, reset: reset)
         append(current)
-        let cutoff = time - 24 * 3600 - Self.tolerance
+        let cutoff = time - 24 * 3600 - Self.sampleTolerance
         samples.removeAll { $0.time < cutoff }
         status.burnRatePerHour1h = rate(ending: current, hours: 1)
         status.burnRatePerHour24h = rate(ending: current, hours: 24)
@@ -104,11 +104,14 @@ final class WeeklyHistory {
     }
 
     private func append(_ sample: Sample) {
-        // A new reset, quota restoration or clock reversal starts a new series, even on restart.
-        if let last = samples.last,
-           last.resetSecond != sample.resetSecond || last.left < sample.left || last.time > sample.time {
+        // Codex can shift the reported reset by a few seconds. Compare to a fixed anchor
+        // even after pruning, but never carry readings past the last reported reset.
+        if let last = samples.last, let anchor = seriesReset,
+           abs(sample.reset - anchor) > Self.resetTolerance || sample.time >= last.reset
+            || sample.left > last.left || sample.time < last.time {
             samples.removeAll(keepingCapacity: true)
         }
+        if samples.isEmpty { seriesReset = sample.reset }
         if samples.last?.time == sample.time { samples.removeLast() }
         samples.append(sample)
     }
@@ -116,7 +119,7 @@ final class WeeklyHistory {
     private func rate(ending current: Sample, hours: TimeInterval) -> Double? {
         let target = current.time - hours * 3600
         guard let start = samples.min(by: { abs($0.time - target) < abs($1.time - target) }),
-              start.time < current.time, abs(start.time - target) <= Self.tolerance else { return nil }
+              start.time < current.time, abs(start.time - target) <= Self.sampleTolerance else { return nil }
         return Double(start.left - current.left) * 3600 / (current.time - start.time)
     }
 
@@ -140,7 +143,7 @@ final class WeeklyHistory {
                   let time = iso.date(from: String(match.1))?.timeIntervalSince1970,
                   let left = Int(match.2), (0...100).contains(left),
                   let reset = Double(match.3), reset.isFinite, reset > time else { continue }
-            append(Sample(time: time, left: left, resetSecond: reset))
+            append(Sample(time: time, left: left, reset: reset))
         }
     }
 }

@@ -59,7 +59,29 @@ func testWeeklyStatus(in dir: URL) throws {
           "daily pace fills a missing hourly anchor")
     check(series(live(-3600, 60), live(0, 40)).projectedPercentLeftAtReset == 0, "projection floors at zero")
     check(series(live(-3600, 97), live(0, 95, until: t + 1800)).pace == nil, "earlier reset starts fresh")
-    let changed = series(live(-86400, 99), live(-3600, 97), live(0, 95, until: reset + 1))
+    let jitter = series(live(-86400, 99), live(-3600, 97, until: reset + 1),
+                        live(-300, 96, until: reset - 1), live(0, 95, until: reset + 2))
+    check(jitter.burnRatePerHour1h == 2 && jitter.burnRatePerHour24h == 4.0 / 24,
+          "small reset shifts in either direction preserve both live rates")
+    check(try read().resetsAtEpoch == reset + 2 && jitter.projectedPercentLeftAtReset == 95 - 2 * (36002.0 / 3600),
+          "live JSON and forecast use the newest reported reset, not the series anchor")
+    for (edge, outside) in [(-60.0, -61.0), (60, 61)] {
+        check(series(live(-3600, 97), live(0, 95, until: reset + edge)).pace == 2, "inclusive reset tolerance (\(edge))")
+        check(series(live(-3600, 97), live(0, 95, until: reset + outside)).pace == nil,
+              "outside reset tolerance starts fresh (\(outside))")
+    }
+    let drift = series(live(-3600, 97), live(-1800, 96, until: reset + 40), live(0, 95, until: reset + 80))
+    check(drift.pace == nil, "successive small shifts cannot walk the reset past the original tolerance")
+    let pruned = series(live(-90000, 100, until: t + 90000), live(-3600, 97, until: t + 90040),
+                        live(-300, 96, until: t + 90040), live(0, 95, until: t + 90080))
+    check(pruned.pace == nil, "reset anchor survives pruning the oldest sample")
+    for offset in [-1.0, 0.0] {
+        let crossed = series(live(-3600, 97, until: t + offset), live(0, 95, until: t + 1))
+        check(crossed.pace == nil, "crossing the previous reset overrides jitter tolerance (\(offset))")
+    }
+    let crossedLatest = series(live(-3600, 97, until: t + 30), live(-60, 96, until: t), live(0, 95, until: t + 30))
+    check(crossedLatest.pace == nil, "last reported reset takes precedence over a later series anchor")
+    let changed = series(live(-86400, 99), live(-3600, 97), live(0, 95, until: reset + 28001))
     check(changed.pace == nil && changed.projectedPercentLeftAtReset == nil, "changed reset invalidates both anchors")
     check(series(live(-3600, 97, until: t), live(0, 95)).pace == nil, "rollover never spans two periods")
     check(series(live(-3600, 97), live(-100, 92), live(0, 95)).pace == nil, "same-reset quota restoration breaks the series")
@@ -100,6 +122,15 @@ func testWeeklyStatus(in dir: URL) throws {
     check(try read() == short, "all-null optional fields round trip")
     missing.windows[0].minutes = 1440
     check(series(missing).weeklyPercentLeft == nil, "daily window is not weekly")
+    let daily = missing.windows[0]
+    let shortWindow = live(0, 95).windows[1]
+    missing.windows = [shortWindow, daily]
+    check(daily.isWeekly && daily.title == "24-hour" && missing.weekly == daily && missing.shortWindows == [shortWindow],
+          "legacy display still prefers a day over a shorter window without renaming it")
+    missing.windows[1].minutes = 6 * 1440
+    check(missing.windows[1].isWeekly && series(missing).weeklyPercentLeft == nil, "multi-day display does not create weekly data")
+    missing.windows[1].minutes = 30 * 1440
+    check(series(missing).weeklyPercentLeft == nil, "monthly quota is not a seven-day window")
     check(try Data(contentsOf: credits) == creditBytes, "credit history is byte-for-byte unchanged")
     check(!CreditHistory(dir: dir).isEmpty, "existing credits.json still loads")
 
@@ -111,9 +142,9 @@ func testWeeklyStatus(in dir: URL) throws {
     check(try fm.contentsOfDirectory(atPath: blocked.path) == ["status.json"], "failed rename cleans up its temporary file")
 
     let log = dir.appendingPathComponent("gauge.log")
-    func line(_ offset: Double, _ left: Int, _ suffix: String = "") -> String {
+    func line(_ offset: Double, _ left: Int, _ suffix: String = "", shift: Int = 0) -> String {
         let stamp = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: t + offset))
-        return "\(stamp) read ok in 0.42s · Weekly \(left)% left resets \(Int(reset))\(suffix) · banked 0 exp  · credits 1,200\n"
+        return "\(stamp) read ok in 0.42s · Weekly \(left)% left resets \(Int(reset) + shift)\(suffix) · banked 0 exp  · credits 1,200\n"
     }
     let fixture = line(-86400, 99) + "unrelated diagnostic\n" + line(-3600, 97, ", 5-hour 1% left resets 1800000060")
         + line(-3590, 101) + "2027-01-15T07:00:00Z read failed: Weekly 0% left resets 1800036000\n"
@@ -126,6 +157,14 @@ func testWeeklyStatus(in dir: URL) throws {
           "snapshot and projection retain the precise reset time")
     check(restarted == current, "restart restores both rates from legacy log and skips malformed or failed reads")
     check(try Data(contentsOf: log) == Data(fixture.utf8), "history seed does not edit gauge.log")
+    let jitterLog = line(-86400, 99, shift: -1) + line(-3600, 97, shift: 1) + line(-300, 96)
+    try Data(jitterLog.utf8).write(to: log)
+    let resumed = series(live(0, 95, until: reset + 2))
+    check(resumed == jitter && resumed.pace == 2 && resumed.burnRatePerHour24h == 4.0 / 24,
+          "jitter within seeded history and on first live poll preserves rates and forecast")
+    check(series(live(0, 95, until: reset + 28001)).pace == nil, "restart rejects an actual changed reset")
+    try Data(line(-3600, 97, shift: -36000).utf8).write(to: log)
+    check(series(live(0, 95, until: t + 2)).pace == nil, "restart cannot bridge the previous reset")
     try Data((line(-3600, 90) + line(-1800, 99)).utf8).write(to: log)
     check(series(live(0, 89)).pace == nil, "restart respects a mid-window quota restoration")
     try Data((String(repeating: "x", count: 1 << 20) + "\n" + line(-3600, 97)).utf8).write(to: log)

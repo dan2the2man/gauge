@@ -5,10 +5,12 @@ struct UsageWindow: Equatable {
     var remainingPercent: Int { max(0, min(100, 100 - usedPercent)) }
     var minutes: Int?
     var resetsAt: Date?
-    var isWeekly: Bool { (minutes ?? 0) >= 7 * 24 * 60 }
+    // The existing display groups day-or-longer windows. Only a full week feeds weekly pace.
+    var isWeekly: Bool { (minutes ?? 0) >= 24 * 60 }
+    var isSevenDayQuota: Bool { minutes == 7 * 24 * 60 }
     var title: String {
         guard let m = minutes else { return "Usage" }
-        if isWeekly { return "Weekly" }
+        if m >= 7 * 24 * 60 { return "Weekly" }
         if m % 60 == 0 { return "\(m / 60)-hour" }
         return "\(m)-minute"
     }
